@@ -174,11 +174,12 @@ interface GitHubRepoInfo {
 	repo: string;
 	path: string;
 	isRaw: boolean;
+	issueOrPull?: { type: "issue" | "pull"; number: string };
 }
 
 // Matches github.com repo URLs, capturing the file path for tree/blob/raw links
 const GITHUB_URL_RE =
-	/^https?:\/\/(?:www\.)?github\.com\/(?<owner>[^\/]+)\/(?<repo>[^\/]+?)(?:\/(?<kind>tree|blob|raw)\/[^\/]+(?:\/(?<path>.+))?)?(?:\/(?:issues|pull)\/(?<num>\d+))?\/?$/;
+	/^https?:\/\/(?:www\.)?github\.com\/(?<owner>[^\/]+)\/(?<repo>[^\/]+?)(?:\/(?<kind>tree|blob|raw)\/[^\/]+(?:\/(?<path>.+))?)?(?:\/(?<action>issues|pull)\/(?<num>\d+))?\/?$/;
 
 /**
  * Parse GitHub URL to extract repo info
@@ -186,13 +187,14 @@ const GITHUB_URL_RE =
 function parseGitHubUrl(url: string): GitHubRepoInfo | null {
 	const match = url.match(GITHUB_URL_RE);
 	if (!match?.groups) return null;
-	const { owner, repo, kind, path } = match.groups;
+	const { owner, repo, kind, path, action, num } = match.groups;
 	return {
 		owner,
 		repo,
 		// Strip query strings and anchors from the file path
 		path: path ? path.split(/[?#]/)[0] : "",
 		isRaw: kind === "raw",
+		issueOrPull: num ? { type: action === "issues" ? "issue" : "pull", number: num } : undefined,
 	};
 }
 
@@ -205,40 +207,11 @@ async function fetchGitHubContent(url: string): Promise<string | null> {
 
 	const { owner, repo, path } = parsed;
 
-	// For tree/repo root, fetch README
-	if (!path || path === "") {
-		try {
-			const repoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-				headers: {
-					"Accept": "application/vnd.github.v3+json",
-					"User-Agent": "pi-coding-agent",
-				},
-			});
-			if (!repoResp.ok) return null;
-			const repoData = await repoResp.json() as { default_branch?: string };
-			const defaultBranch = repoData.default_branch || "main";
-
-			const readmeResp = await fetch(
-				`https://api.github.com/repos/${owner}/${repo}/readme`,
-				{
-					headers: {
-						"Accept": "application/vnd.github.v3.raw+json",
-						"User-Agent": "pi-coding-agent",
-					},
-				}
-			);
-			if (readmeResp.ok) {
-				return await readmeResp.text();
-			}
-		} catch {
-			return null;
-		}
-		return null;
-	}
-
-	// For specific issues/PRs
-	if (url.includes("/issues/")) {
-		const issueNum = url.split("/issues/")[1]?.split("/")[0];
+	// For specific issues/PRs. These must be handled before the repo-root branch:
+	// they have no file path, so they would otherwise be mistaken for repo roots
+	// and return the README.
+	if (parsed.issueOrPull?.type === "issue") {
+		const issueNum = parsed.issueOrPull.number;
 		if (issueNum) {
 			const resp = await fetch(
 				`https://api.github.com/repos/${owner}/${repo}/issues/${issueNum}`,
@@ -270,8 +243,8 @@ async function fetchGitHubContent(url: string): Promise<string | null> {
 		return null;
 	}
 
-	if (url.includes("/pull/")) {
-		const prNum = url.split("/pull/")[1]?.split("/")[0];
+	if (parsed.issueOrPull?.type === "pull") {
+		const prNum = parsed.issueOrPull.number;
 		if (prNum) {
 			const resp = await fetch(
 				`https://api.github.com/repos/${owner}/${repo}/pulls/${prNum}`,
@@ -303,6 +276,41 @@ async function fetchGitHubContent(url: string): Promise<string | null> {
 				md += data.body || "(no description)";
 				return md;
 			}
+		}
+		return null;
+	}
+
+	// Issue/PR API call failed: don't fall through to the README branch,
+	// let the caller fall back to HTML extraction instead.
+	if (parsed.issueOrPull) return null;
+
+	// For tree/repo root, fetch README
+	if (!path || path === "") {
+		try {
+			const repoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+				headers: {
+					"Accept": "application/vnd.github.v3+json",
+					"User-Agent": "pi-coding-agent",
+				},
+			});
+			if (!repoResp.ok) return null;
+			const repoData = await repoResp.json() as { default_branch?: string };
+			const defaultBranch = repoData.default_branch || "main";
+
+			const readmeResp = await fetch(
+				`https://api.github.com/repos/${owner}/${repo}/readme`,
+				{
+					headers: {
+						"Accept": "application/vnd.github.v3.raw+json",
+						"User-Agent": "pi-coding-agent",
+					},
+				}
+			);
+			if (readmeResp.ok) {
+				return await readmeResp.text();
+			}
+		} catch {
+			return null;
 		}
 		return null;
 	}
