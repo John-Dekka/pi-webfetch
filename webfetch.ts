@@ -339,7 +339,12 @@ async function fetchGitHubContent(url: string): Promise<string | null> {
 }
 
 function getCodeLanguage(path: string): string {
-	const ext = path.split(".").pop()?.toLowerCase();
+	// Use the basename so directories with dots don't confuse the lookup,
+	// and treat extensionless files (e.g. LICENSE, Dockerfile) as unknown.
+	const base = path.split("/").pop() ?? "";
+	const dot = base.lastIndexOf(".");
+	if (dot <= 0) return "";
+	const ext = base.slice(dot + 1).toLowerCase();
 	const langMap: Record<string, string> = {
 		js: "javascript",
 		ts: "typescript",
@@ -364,7 +369,7 @@ function getCodeLanguage(path: string): string {
 		sh: "bash",
 		bash: "bash",
 	};
-	return langMap[ext || ""] || "";
+	return langMap[ext] || "";
 }
 
 // ============
