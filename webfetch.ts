@@ -489,14 +489,9 @@ async function fetchAndExtract(
 
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-	let fetchSignal: AbortSignal;
-	if (signal) {
-		signal.addEventListener("abort", () => controller.abort());
-		fetchSignal = controller.signal;
-	} else {
-		fetchSignal = controller.signal;
-	}
+	// Always use the timeout controller so the timeout applies even when the
+	// caller passes an external signal; AbortSignal.any also avoids listener leaks.
+	const fetchSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
 	let response: Response;
 	let finalUrl = url;
@@ -506,7 +501,7 @@ async function fetchAndExtract(
 	} catch (err: any) {
 		clearTimeout(timeoutId);
 		if (err.name === "AbortError") {
-			throw new Error(`Request timed out after ${timeout}ms`);
+			throw new Error(signal?.aborted ? "Fetch aborted" : `Request timed out after ${timeout}ms`);
 		}
 		throw new Error(`Fetch failed: ${err.message}`);
 	}
@@ -617,13 +612,9 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 			// Fetch with timeout
 			const controller = new AbortController();
 			const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-			let fetchSignal = signal;
-			if (signal) {
-				signal.addEventListener("abort", () => controller.abort());
-			} else {
-				fetchSignal = controller.signal as any;
-			}
+			// Always use the timeout controller so the timeout applies even when the
+			// caller passes an external signal; AbortSignal.any also avoids listener leaks.
+			const fetchSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
 			let response: Response;
 			let finalUrl = url;
@@ -633,7 +624,7 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 			} catch (err: any) {
 				clearTimeout(timeoutId);
 				if (err.name === "AbortError") {
-					throw new Error(`Request timed out after ${timeout}ms`);
+					throw new Error(signal?.aborted ? "Fetch aborted" : `Request timed out after ${timeout}ms`);
 				}
 				throw new Error(`Fetch failed: ${err.message}`);
 			}
