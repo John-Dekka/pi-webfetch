@@ -88,19 +88,11 @@ async function loadReadabilityDeps(): Promise<{ parseHTML: ParseHtmlFn; Readabil
  */
 async function extractWithReadability(
 	html: string,
-	url: string,
 	extractMode: "markdown" | "text",
 ): Promise<{ text: string; title?: string } | null> {
 	try {
 		const { parseHTML, Readability } = await loadReadabilityDeps();
 		const { document } = parseHTML(html);
-		
-		// Set baseURI for relative link resolution (best effort)
-		try {
-			(document as { baseURI?: string }).baseURI = url;
-		} catch {
-			// Best effort
-		}
 
 		const reader = new Readability(document, { charThreshold: 0 });
 		const parsed = reader.parse();
@@ -412,6 +404,26 @@ function stripInvisibleUnicode(value: string): string {
 	return value.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
 }
 
+/**
+ * Resolve relative link/image URLs in extracted markdown against the page URL,
+ * so the LLM gets usable absolute links instead of dead relative paths.
+ * Only applied to HTML-extracted content (readability/basic-html), not to
+ * GitHub API output where relative links belong to the repository.
+ */
+function resolveLinks(markdown: string, baseUrl: string): string {
+	return markdown.replace(/\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g, (match, href, titlePart) => {
+		// Skip absolute schemes (http:, mailto:, data:...), protocol-relative, and anchors
+		if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//") || href.startsWith("#")) {
+			return match;
+		}
+		try {
+			return `](${new URL(href, baseUrl).href}${titlePart})`;
+		} catch {
+			return match;
+		}
+	});
+}
+
 function markdownToText(markdown: string): string {
 	let text = markdown;
 	text = text.replace(/!\[[^\]]*]\([^)]+\)/g, "");
@@ -568,7 +580,7 @@ async function fetchAndExtract(
 	// If not GitHub or GitHub fetch failed, try HTML extraction
 	if (extractor === "none") {
 		if (contentType.includes("text/html")) {
-			const readable = await extractWithReadability(html, finalUrl, extractMode);
+			const readable = await extractWithReadability(html, extractMode);
 			if (readable?.text) {
 				resultText = readable.text;
 				title = readable.title;
@@ -582,6 +594,9 @@ async function fetchAndExtract(
 				} else {
 					throw new Error("Failed to extract content from page");
 				}
+			}
+			if (extractMode === "markdown") {
+				resultText = resolveLinks(resultText, finalUrl);
 			}
 		} else if (contentType.includes("text/markdown") || contentType.includes("text/x-markdown")) {
 			resultText = html;
