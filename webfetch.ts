@@ -624,126 +624,25 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
 			const { url, extractMode = "markdown", timeout: timeoutParam } = params;
 
-			// Validate URL
-			if (!url.startsWith("http://") && !url.startsWith("https://")) {
-				throw new Error("URL must start with http:// or https://");
-			}
-
 			const timeout = Math.min((timeoutParam ?? DEFAULT_TIMEOUT / 1000) * 1000, MAX_TIMEOUT);
 
-			const headers = {
-				"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-				"Accept": "text/markdown, text/x-markdown, text/html;q=0.9, */*;q=0.1",
-				"Accept-Language": "en-US,en;q=0.9",
-			};
-
-			// Fetch with timeout
-			const controller = new AbortController();
-			const timeoutId = setTimeout(() => controller.abort(), timeout);
-			// Always use the timeout controller so the timeout applies even when the
-			// caller passes an external signal; AbortSignal.any also avoids listener leaks.
-			const fetchSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-
-			let response: Response;
-			let finalUrl = url;
-			try {
-				response = await fetch(url, { signal: fetchSignal, headers });
-				finalUrl = response.url || url;
-			} catch (err: any) {
-				clearTimeout(timeoutId);
-				if (err.name === "AbortError") {
-					throw new Error(signal?.aborted ? "Fetch aborted" : `Request timed out after ${timeout}ms`);
-				}
-				throw new Error(`Fetch failed: ${err.message}`);
-			}
-			clearTimeout(timeoutId);
-
-			if (!response.ok) {
-				throw new Error(`Request failed with status ${response.status}`);
-			}
-
-			const contentLength = response.headers.get("content-length");
-			if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
-				throw new Error(`Response too large: ${contentLength} bytes (max ${MAX_RESPONSE_SIZE})`);
-			}
-
-			const contentType = response.headers.get("content-type") || "";
-			const html = await readBodyLimited(response, MAX_RESPONSE_SIZE);
-
-			let resultText: string;
-			let title: string | undefined;
-			let extractor = "none";
-
-			// Try GitHub first
-			if (url.includes("github.com")) {
-				const githubContent = await fetchGitHubContent(url);
-				if (githubContent) {
-					resultText = githubContent;
-					extractor = "github-api";
-				} else {
-					// Fall through to HTML extraction
-					extractor = "none";
-				}
-			}
-
-			// If not GitHub or GitHub fetch failed, try HTML extraction
-			if (extractor === "none") {
-				if (contentType.includes("text/html")) {
-					// Try readability first
-					const readable = await extractWithReadability(html, finalUrl, extractMode);
-					if (readable?.text) {
-						resultText = readable.text;
-						title = readable.title;
-						extractor = "readability";
-					} else {
-						// Fall back to basic extraction
-						const basic = extractBasicHtml(html, extractMode);
-						if (basic?.text) {
-							resultText = basic.text;
-							title = basic.title;
-							extractor = "basic-html";
-						} else {
-							throw new Error("Failed to extract content from page");
-						}
-					}
-				} else if (contentType.includes("text/markdown") || contentType.includes("text/x-markdown")) {
-					// Already markdown
-					resultText = html;
-					extractor = "raw";
-				} else if (contentType.includes("application/json")) {
-					try {
-						resultText = JSON.stringify(JSON.parse(html), null, 2);
-						extractor = "json";
-					} catch {
-						resultText = html;
-						extractor = "raw";
-					}
-				} else {
-					// Plain text or unknown
-					resultText = html;
-					extractor = "raw";
-				}
-			}
-
-			// Add title if we have one and we're in markdown mode
-			if (title && extractMode === "markdown" && !resultText.startsWith("# ")) {
-				resultText = `# ${title}\n\n${resultText}`;
-			}
+			// Fetch and extract (validates the URL, handles GitHub, timeouts, size caps)
+			const result = await fetchAndExtract(url, extractMode, signal, timeout);
 
 			// Apply truncation
-			const truncation = truncateHead(resultText, {
+			const truncation = truncateHead(result.text, {
 				maxLines: DEFAULT_MAX_LINES,
 				maxBytes: DEFAULT_MAX_BYTES,
 			});
 
 			const details: WebFetchDetails = {
 				url,
-				finalUrl,
-				title,
-				extractor,
+				finalUrl: result.finalUrl,
+				title: result.title,
+				extractor: result.extractor,
 				timeout,
-				contentLength: resultText.length,
-				contentType,
+				contentLength: result.text.length,
+				contentType: result.contentType,
 			};
 
 			let outputText = truncation.content;
@@ -756,7 +655,7 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 				const tmpPath = `/tmp/webfetch_${slug}_${random}.md`;
 				
 				try {
-					writeFileSync(tmpPath, resultText, "utf-8");
+					writeFileSync(tmpPath, result.text, "utf-8");
 					
 					// Calculate where omitted content starts (line number)
 					const omittedStartLine = truncation.content.split("\n").length + 1;
@@ -771,9 +670,6 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 					outputText += `\n\n[Output truncated: ${formatSize(truncation.outputBytes)} of ${formatSize(truncation.totalBytes)} (${truncatedBytes} bytes omitted)]`;
 				}
 			}
-
-			// Store extractor in details for display
-			details.extractor = extractor;
 
 			return {
 				content: [{ type: "text", text: outputText }],
