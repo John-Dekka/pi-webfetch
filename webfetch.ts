@@ -463,8 +463,36 @@ function htmlToMarkdown(html: string): { text: string; title?: string } {
 }
 
 // ============
-// Shared fetch-and-extract helper (used only by the /webfetch command)
+// Shared fetch-and-extract helper (used by the webfetch tool and /webfetch command)
 // ============
+
+/**
+ * Read the response body with a hard byte cap, so chunked responses
+ * without a content-length header cannot stream past the limit.
+ */
+async function readBodyLimited(response: Response, maxBytes: number): Promise<string> {
+	if (!response.body) {
+		return response.text();
+	}
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel();
+				throw new Error(`Response too large: exceeds ${maxBytes} bytes`);
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return Buffer.concat(chunks).toString("utf-8");
+}
 
 /**
  * Fetch a URL and extract its content as markdown (or text).
@@ -517,7 +545,7 @@ async function fetchAndExtract(
 	}
 
 	const contentType = response.headers.get("content-type") || "";
-	const html = await response.text();
+	const html = await readBodyLimited(response, MAX_RESPONSE_SIZE);
 
 	let resultText: string;
 	let title: string | undefined;
@@ -640,7 +668,7 @@ export default function webFetchExtension(pi: ExtensionAPI) {
 			}
 
 			const contentType = response.headers.get("content-type") || "";
-			const html = await response.text();
+			const html = await readBodyLimited(response, MAX_RESPONSE_SIZE);
 
 			let resultText: string;
 			let title: string | undefined;
