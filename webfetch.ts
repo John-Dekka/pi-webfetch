@@ -184,27 +184,24 @@ interface GitHubRepoInfo {
 	isRaw: boolean;
 }
 
-// Module-level regex patterns for GitHub URL parsing
-const GITHUB_URL_PATTERNS = [
-	/^https?:\/\/github\.com\/([^\/]+)\/([^\/]+)(?:\/tree\/[^/]+(?:\/(.+))?|\/blob\/[^/]+\/(.+)|\/raw\/[^/]+\/(.+)|\/(issues|pulls)\/\d+)?$/,
-];
+// Matches github.com repo URLs, capturing the file path for tree/blob/raw links
+const GITHUB_URL_RE =
+	/^https?:\/\/(?:www\.)?github\.com\/(?<owner>[^\/]+)\/(?<repo>[^\/]+?)(?:\/(?<kind>tree|blob|raw)\/[^\/]+(?:\/(?<path>.+))?)?(?:\/(?:issues|pull)\/(?<num>\d+))?\/?$/;
 
 /**
  * Parse GitHub URL to extract repo info
  */
 function parseGitHubUrl(url: string): GitHubRepoInfo | null {
-	for (const pattern of GITHUB_URL_PATTERNS) {
-		const match = url.match(pattern);
-		if (match) {
-			return {
-				owner: match[1],
-				repo: match[2],
-				path: match[3] || "",
-				isRaw: url.includes("/raw/"),
-			};
-		}
-	}
-	return null;
+	const match = url.match(GITHUB_URL_RE);
+	if (!match?.groups) return null;
+	const { owner, repo, kind, path } = match.groups;
+	return {
+		owner,
+		repo,
+		// Strip query strings and anchors from the file path
+		path: path ? path.split(/[?#]/)[0] : "",
+		isRaw: kind === "raw",
+	};
 }
 
 /**
@@ -320,9 +317,7 @@ async function fetchGitHubContent(url: string): Promise<string | null> {
 
 	// For raw file content
 	if (parsed.isRaw || url.includes("/blob/")) {
-		const filePath = url.includes("/blob/")
-			? url.split("/blob/[^/]+/")[1]
-			: path;
+		const filePath = path;
 		if (filePath) {
 			const resp = await fetch(
 				`https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`,
